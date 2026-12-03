@@ -1,0 +1,6 @@
+# deploy only the app; mockups and model sources stay out
+/*
+!index.html
+!ufo3.glb
+!vendor
+!favicon.svg

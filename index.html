@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UFO Typewriter</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/joungkyun/font-d2coding/d2coding.css">
+<style>
+  :root { --paper: #b4b7cd; --light: #e8d9bf; --ink: #3b3a40; --rail-y: 70vh; --ship-y: 35vh; }
+  html, body { margin: 0; height: 100%; background: var(--paper); overflow: hidden; }
+  body { cursor: text; }
+  #light {
+    position: absolute; top: var(--ship-y); height: calc(var(--rail-y) - var(--ship-y)); width: 140vh;
+    transform: translateX(-50%); pointer-events: none;
+    background: radial-gradient(ellipse 60% 100% at 50% 0%, #fbf0d6 0%, var(--light) 30%, rgba(232,217,191,.9) 55%, rgba(232,217,191,0) 95%);
+    /* downward cone: solid ±30deg, soft to ±48deg */
+    -webkit-mask-image: conic-gradient(from 132deg at 50% 0%, transparent 0deg, #000 18deg, #000 78deg, transparent 96deg, transparent 360deg);
+            mask-image: conic-gradient(from 132deg at 50% 0%, transparent 0deg, #000 18deg, #000 78deg, transparent 96deg, transparent 360deg);
+  }
+  #rail { position: absolute; left: 0; right: 0; top: var(--rail-y); height: 3px; background: #2a2730; }
+  #text {
+    position: absolute; left: 22vw; width: 56vw; bottom: calc(100vh - var(--rail-y) + 14px);
+    font: 22px/1.7 "D2 coding", "D2Coding", "Courier New", monospace;  /* the CDN stylesheet names it "D2 coding" */ color: var(--ink);
+    white-space: pre-wrap; word-break: keep-all; overflow-wrap: anywhere; letter-spacing: .04em;  /* keep-all: break Korean at spaces, not mid-word */
+  }
+  #done { color: rgba(59,58,64,.5); }  /* finished lines fade */
+  .hot { animation: heat .45s ease-out; }
+  @keyframes heat {
+    0%   { color: #fff3b0; text-shadow: 0 0 6px #ff8a3c, 0 0 14px #ff2d55; }
+    40%  { color: #ff7a3c; text-shadow: 0 0 6px #ff8a3c; }
+    100% { color: var(--ink); text-shadow: none; }
+  }
+  #caret { display: inline-block; width: 0; }
+  #spark {
+    position: absolute; width: 7px; height: 7px; border-radius: 50%; pointer-events: none; transform: translate(-50%, -50%);
+    background: #ff8a3c; box-shadow: 0 0 8px 3px rgba(255,138,60,.7); animation: flicker 1.2s ease-in-out infinite;
+  }
+  @keyframes flicker { 50% { opacity: .55; } }
+  canvas { position: absolute; inset: 0; pointer-events: none; }
+  #bar { position: absolute; right: 3vw; top: 2vh; display: flex; gap: 14px; align-items: center; font: 13px Georgia, serif; color: #45485a; }
+  #save { font: inherit; color: inherit; background: none; border: 1px solid rgba(93,96,114,.5); border-radius: 4px; padding: 2px 8px; cursor: pointer; }
+  #save:hover { background: rgba(255,255,255,.25); }
+  textarea { position: absolute; opacity: 0; left: -9999px; top: 0; }
+</style>
+<script type="importmap">{ "imports": { "three": "./vendor/three.module.js", "three/addons/": "./vendor/addons/" } }</script>
+</head>
+<body>
+<div id="light"></div>
+<div id="rail"></div>
+<div id="text"><span id="done"></span><span id="line"></span><span id="hot" class="hot"></span><span id="caret"></span></div>
+<div id="spark"></div>
+<div id="bar"><span id="count">0 words</span><button id="save" type="button">save</button></div>
+<textarea id="in" autofocus spellcheck="false" autocomplete="off"></textarea>
+<script type="module">
+  import * as THREE from 'three';
+  import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+  import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+  import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+  const $ = id => document.getElementById(id);
+  const input = $('in');
+
+  // ---- text: a hidden textarea owns the text so Korean IME composition works ----
+  function render() {
+    const lines = input.value.split('\n');
+    const current = lines.pop();
+    $('done').textContent = lines.length ? lines.join('\n') + '\n' : '';
+    const chars = [...current];
+    const last = chars.pop() ?? '';
+    $('line').textContent = chars.join('');
+    const hot = $('hot');
+    if (hot.textContent !== last) {  // restart the heat animation only when the last glyph changes
+      hot.textContent = last; hot.classList.remove('hot'); void hot.offsetWidth; hot.classList.add('hot');
+    }
+    $('count').textContent = input.value.trim().split(/\s+/).filter(Boolean).length + ' words';
+  }
+  const caretPos = () => { const r = $('caret').getBoundingClientRect(); return { x: r.left, y: r.top + r.height * 0.55 }; };
+
+  input.addEventListener('input', e => {
+    render();
+    if (!e.inputType.startsWith('delete') && e.inputType !== 'insertLineBreak') fire();
+  });
+  addEventListener('pointerdown', e => { if (!e.target.closest('#bar')) setTimeout(() => input.focus()); });
+  input.addEventListener('blur', () => setTimeout(() => input.focus()));
+
+  $('save').addEventListener('click', () => {
+    const d = new Date(), p = n => String(n).padStart(2, '0');
+    const name = `typewriter-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}.txt`;
+    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([input.value], { type: 'text/plain;charset=utf-8' })), download: name });
+    a.click(); URL.revokeObjectURL(a.href); input.focus();
+  });
+
+  // ---- laser sound: synthesized, no audio files ----
+  let ac;
+  function pew() {
+    ac ??= new AudioContext();
+    const t = ac.currentTime, o = ac.createOscillator(), g = ac.createGain();
+    o.type = 'sawtooth';
+    const f0 = 1500 + Math.random() * 400;
+    o.frequency.setValueAtTime(f0, t);
+    o.frequency.exponentialRampToValueAtTime(180, t + 0.13);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.12, t + 0.005);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.15);
+    o.connect(g).connect(ac.destination); o.start(t); o.stop(t + 0.16);
+  }
+
+  // ---- UFO (Forma model ufo3.glb) rendered by three.js on a transparent layer ----
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.autoClear = false;  // two scenes per frame: UFO (perspective), then laser (pixel ortho)
+  renderer.setPixelRatio(devicePixelRatio);
+  renderer.setSize(innerWidth, innerHeight);
+  document.body.appendChild(renderer.domElement);
+  const scene = new THREE.Scene();
+  const cam = new THREE.PerspectiveCamera(30, innerWidth / innerHeight, 0.1, 100);
+  cam.position.set(0, 2.2, 12); cam.lookAt(0, 0, 0);
+  // look of style C (ufo-styles.html): reflective black metal, clear glass, alien pilot, spinning rim
+  scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), .04).texture;
+  scene.environmentIntensity = .55;  // keep the hull reading black, not grey
+  const key = new THREE.DirectionalLight(0xffffff, 2); key.position.set(3, 6, 5); scene.add(key);
+  const pivot = new THREE.Group(); scene.add(pivot);
+  const MINT = 0x6ff8b4;
+  // additive glow that keeps the canvas validly premultiplied (colour <= alpha): three's additive preset left rgb > alpha,
+  // which Safari composites as dark rims around the orb glows
+  const GLOW = { blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneFactor,
+    blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneFactor };
+  const GLOW_PM = { ...GLOW, blendSrc: THREE.OneFactor };  // for shaders that already output premultiplied colour
+  const haloTex = (() => { const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d');
+    const rg = g.createRadialGradient(32, 32, 0, 32, 32, 32); rg.addColorStop(0, 'rgba(255,255,255,1)'); rg.addColorStop(.3, 'rgba(255,255,255,.4)'); rg.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = rg; g.fillRect(0, 0, 64, 64); return new THREE.CanvasTexture(c); })();
+  const halo = (size, opacity) => { const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: haloTex, color: MINT, ...GLOW, depthWrite: false, transparent: true, opacity, toneMapped: false })); s.scale.setScalar(size); return s; };
+  const ring = (r, tube, mat, y) => { const m = new THREE.Mesh(new THREE.TorusGeometry(r, tube, 16, 160), mat); m.rotation.x = Math.PI / 2; m.position.y = y; return m; };
+  const glow = k => new THREE.MeshStandardMaterial({ color: MINT, emissive: MINT, emissiveIntensity: k, toneMapped: false });
+  let ufo, alien, lightHalos = [];
+  new GLTFLoader().load('./ufo3.glb', g => {
+    ufo = g.scene;
+    let lightPos = [];
+    ufo.traverse(o => {
+      if (!o.isMesh) return;
+      const n = o.material.name;
+      // smooth shading for glass and lights; the hull keeps its crisp rim
+      if (!/hull/i.test(n)) { o.geometry = mergeVertices(o.geometry, 1e-4); o.geometry.computeVertexNormals(); }
+      if (/hull/i.test(n)) o.material = new THREE.MeshPhysicalMaterial({ color: 0x1a1b21, metalness: .85, roughness: .3, clearcoat: .6, clearcoatRoughness: .2 });
+      else if (/glass/i.test(n)) o.material = new THREE.MeshPhysicalMaterial({ color: 0xeafff5, metalness: 0, roughness: 0, transparent: true, opacity: .22, depthWrite: false, clearcoat: 1, envMapIntensity: .6 });
+      else if (/mint/i.test(n)) {
+        o.material = glow(.9);
+        // centres of the three light spheres, grouped by angle around the axis
+        const p = o.geometry.attributes.position, sums = [0, 1, 2].map(() => new THREE.Vector3()), cnt = [0, 0, 0];
+        for (let i = 0; i < p.count; i++) { const v = new THREE.Vector3().fromBufferAttribute(p, i).applyMatrix4(o.matrixWorld);
+          const k = Math.floor(((Math.atan2(v.z, v.x) + Math.PI * 2 + Math.PI / 3) % (Math.PI * 2)) / (Math.PI * 2 / 3)); sums[k].add(v); cnt[k]++; }
+        lightPos = sums.map((s, k) => s.divideScalar(Math.max(1, cnt[k])));
+      }
+    });
+    const groove = new THREE.MeshStandardMaterial({ color: 0x050506, metalness: .5, roughness: .5 });
+    ufo.add(ring(1.25, .012, groove, .47), ring(1.62, .012, groove, .42));
+    const rivetMat = new THREE.MeshPhysicalMaterial({ color: 0x9aa0ad, metalness: 1, roughness: .25 });
+    for (let i = 0; i < 36; i++) { const a = i / 36 * Math.PI * 2, s = new THREE.Mesh(new THREE.SphereGeometry(.025, 10, 8), rivetMat);
+      s.position.set(Math.cos(a) * 1.8, .37, Math.sin(a) * 1.8); ufo.add(s); }
+    ufo.add(ring(.7, .05, glow(1), .02));
+    const under = halo(2.2, .45); under.position.set(0, -.15, 0); ufo.add(under);
+    lightHalos = lightPos.map(p => { const h = halo(.9, .55); h.userData.base = p.clone(); ufo.add(h); return h; });
+    // alien pilot: dark silhouette with mint eyes, torso running down into the hull
+    const skin = new THREE.MeshStandardMaterial({ color: 0x0c100e, roughness: .6, envMapIntensity: .2 });
+    alien = new THREE.Group();
+    const head = new THREE.Mesh(new THREE.SphereGeometry(.2, 32, 24), skin); head.scale.set(1, 1.2, .95); head.position.y = .84;
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(.04, .05, .1, 12), skin); neck.position.y = .66;
+    const body = new THREE.Mesh(new THREE.SphereGeometry(.15, 24, 16), skin); body.scale.set(1.2, .6, .85); body.position.y = .6;
+    const torso = new THREE.Mesh(new THREE.CylinderGeometry(.17, .26, .3, 32), skin); torso.position.y = .45;
+    for (const sx of [-1, 1]) { const e = new THREE.Mesh(new THREE.SphereGeometry(.06, 16, 12), glow(1));
+      e.scale.set(.75, 1.25, .4); e.position.set(sx * .085, .86, .17); e.rotation.z = sx * .5; alien.add(e); }
+    const cabin = new THREE.PointLight(MINT, 3, 1.8); cabin.position.set(0, .8, -.4);
+    alien.add(head, neck, body, torso, cabin);
+    ufo.add(alien);
+    ufo.scale.setScalar(0.3);  // model is 4 units wide
+    pivot.add(ufo);
+  });
+  function toWorld(px, py) {
+    const v = new THREE.Vector3((px / innerWidth) * 2 - 1, -(py / innerHeight) * 2 + 1, 0.5).unproject(cam);
+    const d = v.sub(cam.position).normalize();
+    return cam.position.clone().add(d.multiplyScalar(-cam.position.z / d.z));
+  }
+
+  // ---- electric laser (ported from laser-electric.html), drawn in CSS pixels on a second scene ----
+  const fx = new THREE.Scene();
+  const fxCam = new THREE.OrthographicCamera(0, innerWidth, 0, -innerHeight, -500, 500);
+  const P = (x, y) => new THREE.Vector2(x, -y);
+
+  // ribbon glow shader: gaussian falloff across the ribbon
+  const ribbonMat = (color, sharp) => new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, ...GLOW_PM, side: THREE.DoubleSide,  // ribbon winding flips with direction
+    uniforms: { uColor: { value: new THREE.Color(color) }, uI: { value: 0 }, uSharp: { value: sharp } },
+    vertexShader: `attribute float aFade; varying vec2 vUv; varying float vFade; void main(){ vUv=uv; vFade=aFade; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.); }`,
+    fragmentShader: `varying vec2 vUv; varying float vFade; uniform vec3 uColor; uniform float uI, uSharp;
+      void main(){ float a = exp(-pow((vUv.x-.5)*2.,2.)*uSharp) * uI * vFade; gl_FragColor = vec4(uColor*a, a); }`,
+  });
+  function ribbon(color, sharp, maxPts = 64) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(maxPts * 2 * 3), 3));
+    g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(maxPts * 2 * 2), 2));
+    g.setAttribute('aFade', new THREE.BufferAttribute(new Float32Array(maxPts * 2), 1));
+    const idx = []; for (let i = 0; i < maxPts - 1; i++) { const a = i * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+    g.setIndex(idx); g.setDrawRange(0, 0);
+    const m = new THREE.Mesh(g, ribbonMat(color, sharp)); m.frustumCulled = false; m.userData.maxPts = maxPts; fx.add(m); return m;
+  }
+  function setRibbon(m, pts, width, taper = 0) {
+    const pos = m.geometry.attributes.position.array, uv = m.geometry.attributes.uv.array, fade = m.geometry.attributes.aFade.array;
+    const n = Math.min(pts.length, m.userData.maxPts);
+    for (let i = 0; i < n; i++) {
+      const a = pts[Math.max(0, i - 1)], b = pts[Math.min(n - 1, i + 1)];
+      const t = new THREE.Vector2(b.x - a.x, b.y - a.y).normalize(), nrm = new THREE.Vector2(-t.y, t.x);
+      const f = i / (n - 1);
+      const end = Math.sqrt(Math.min(1, f / .12, (1 - f) / .12));  // soft round ends instead of a square cut
+      const w = width * (1 - taper * f) * (.3 + .7 * end) * .5;
+      for (let s = 0; s < 2; s++) {
+        const k = i * 2 + s;
+        pos[k * 3] = pts[i].x + nrm.x * w * (s ? 1 : -1); pos[k * 3 + 1] = pts[i].y + nrm.y * w * (s ? 1 : -1); pos[k * 3 + 2] = 0;
+        uv[k * 2] = s; uv[k * 2 + 1] = f; fade[k] = (1 - taper * f * .6) * end;
+      }
+    }
+    m.geometry.setDrawRange(0, (n - 1) * 6);
+    for (const a of ['position', 'uv', 'aFade']) m.geometry.attributes[a].needsUpdate = true;
+  }
+  // fractal lightning: midpoint displacement between two points
+  function bolt(a, b, rough, depth = 5) {
+    let pts = [a.clone(), b.clone()], amp = a.distanceTo(b) * rough;
+    for (let d = 0; d < depth; d++) {
+      const next = [pts[0]];
+      for (let i = 0; i < pts.length - 1; i++) {
+        const p = pts[i], q = pts[i + 1], mid = p.clone().add(q).multiplyScalar(.5);
+        const dir = q.clone().sub(p), nrm = new THREE.Vector2(-dir.y, dir.x).normalize();
+        mid.add(nrm.multiplyScalar((Math.random() * 2 - 1) * amp));
+        next.push(mid, q);
+      }
+      pts = next; amp *= .55;
+    }
+    return pts;
+  }
+  // dark crimson underlay first: additive light alone washes out on the pale paper
+  const under = ribbon(0x5a0018, 1.8); Object.assign(under.material, { blending: THREE.NormalBlending, premultipliedAlpha: true });
+  const L = { glow: ribbon(0xff6f9a, 2.2), mid: ribbon(0xff9ab8, 5), core: ribbon(0xffffff, 9) };
+  const forks = [0, 1, 2].map(() => ({ glow: ribbon(0xff6f9a, 2.5, 40), core: ribbon(0xffe0f0, 9, 40), life: 0 }));
+
+  const glowTex = (() => { const c = document.createElement('canvas'); c.width = c.height = 128; const g = c.getContext('2d');
+    const rg = g.createRadialGradient(64, 64, 0, 64, 64, 64); rg.addColorStop(0, '#fff'); rg.addColorStop(.25, 'rgba(255,255,255,.55)'); rg.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = rg; g.fillRect(0, 0, 128, 128); return new THREE.CanvasTexture(c); })();
+  const sprite = (color, blend = GLOW) => { const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color, ...blend, depthWrite: false, transparent: true, opacity: 0 })); fx.add(s); return s; };
+  const flashWhite = sprite(0xffffff), flashHot = sprite(0xff7a2e), muzzle = sprite(0xff6a9a), muzzleCore = sprite(0xffffff);
+
+  // scorch marks under each new letter, fading over ~4 s (normal blending = darkening)
+  const scorches = [];
+  let lastScorch = null;
+  function scorch(p) {
+    if (lastScorch && lastScorch.distanceTo(p) < 4) return;  // IME steps of one syllable hit the same spot
+    lastScorch = p.clone();
+    const s = sprite(0x2a1a12, { blending: THREE.NormalBlending }); s.position.set(p.x, p.y + 3, -1); s.scale.set(34, 19, 1); s.userData.t = 0; scorches.push(s);
+  }
+
+  // sparks: short streaks along their velocity plus a bright head, cooling white → yellow → orange → red
+  const NS = 260, sp = { p: [], v: [], life: new Float32Array(NS), max: new Float32Array(NS) };
+  for (let i = 0; i < NS; i++) { sp.p.push(new THREE.Vector2(0, 9999)); sp.v.push(new THREE.Vector2()); }
+  const sGeo = new THREE.BufferGeometry();
+  sGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(NS * 2 * 3), 3));
+  sGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(NS * 2 * 4), 4));  // rgba: a spark fades by alpha, so it never turns into a dark streak
+  const sparkLines = new THREE.LineSegments(sGeo, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, ...GLOW, depthWrite: false }));
+  sparkLines.frustumCulled = false; fx.add(sparkLines);
+  const headPos = new THREE.BufferAttribute(new Float32Array(NS * 3), 3), headCol = new THREE.BufferAttribute(new Float32Array(NS * 4), 4);
+  const sparkDots = new THREE.Points(new THREE.BufferGeometry().setAttribute('position', headPos).setAttribute('color', headCol),
+    new THREE.PointsMaterial({ map: glowTex, vertexColors: true, size: 6, transparent: true, ...GLOW, depthWrite: false }));
+  sparkDots.frustumCulled = false; fx.add(sparkDots);
+  const cool = t => t > .75 ? [1, 1, .9] : t > .45 ? [1, .85, .35] : t > .2 ? [1, .5, .15] : [.8, .15, .05];
+  function burst(at, n) {
+    for (let k = 0, i = 0; i < NS && k < n; i++) if (sp.life[i] <= 0) {
+      const a = Math.PI * (.08 + .84 * Math.random()), s = 140 + Math.random() * 420;
+      sp.p[i].copy(at); sp.v[i].set(Math.cos(a) * s * (Math.random() < .5 ? -1 : 1), Math.sin(a) * s);
+      sp.max[i] = sp.life[i] = .25 + Math.random() * .55; k++;
+    }
+  }
+
+  let shipX = innerWidth / 2, recoil = 0, t0 = -1e9, target = P(0, 0), lastFork = 0, last = performance.now();
+  const shipY = () => innerHeight * 0.35;  // matches --ship-y
+  function fire() {
+    const c = caretPos(), now = performance.now();
+    target = P(c.x - 6, c.y);  // middle of the glyph just typed
+    burst(target, 70); scorch(target);
+    t0 = now; lastFork = 0; recoil = 1;
+    pew();
+  }
+
+  function frame(ms) {
+    const dt = Math.min(.05, (ms - last) / 1000); last = ms;
+    const c = caretPos();
+    shipX += (c.x - shipX) * 0.12;  // ship glides after the caret
+    const p = toWorld(shipX, shipY());
+    pivot.position.set(p.x, p.y + Math.sin(ms / 600) * 0.05 + recoil * 0.12, 0);
+    pivot.rotation.set(0.12 + recoil * 0.15, 0, 0.04 * Math.sin(ms / 900));
+    if (ufo) {
+      ufo.rotation.y = ms / 1500; alien.rotation.y = -ms / 1500;  // rim spins, pilot keeps facing the camera
+      // each orb's glow sits just in front of its orb (radius .25): at the centre the orb hid the glow at its own edge, a dark ring over the bright searchlight
+      pivot.updateMatrixWorld(true);
+      const camLocal = ufo.worldToLocal(cam.position.clone());
+      for (const h of lightHalos) h.position.copy(h.userData.base).addScaledVector(camLocal.clone().sub(h.userData.base).normalize(), .3);
+    }
+    recoil *= 0.85;
+    $('light').style.left = shipX + 'px';
+    const spk = $('spark'); spk.style.left = c.x + 3 + 'px'; spk.style.top = c.y + 'px';
+
+    const nose = P(shipX, shipY() + 16), age = (ms - t0) / 1000;
+    const on = age < .16, I = on ? .85 + .15 * Math.random() : Math.max(0, 1 - (age - .16) / .07);
+    if (I > 0 && ms - lastFork > 30) {  // re-fork the lightning every ~30 ms for a crackling look
+      lastFork = ms;
+      const pts = bolt(nose, target, .12);
+      setRibbon(under, pts, 22); setRibbon(L.glow, pts, 34); setRibbon(L.mid, pts, 12); setRibbon(L.core, pts, 3.2);
+      for (const f of forks) if (Math.random() < .5) {
+        const from = pts[4 + Math.floor(Math.random() * (pts.length - 10))];
+        const dir = target.clone().sub(nose).normalize().rotateAround(new THREE.Vector2(), (Math.random() - .5) * 1.6);
+        const pf = bolt(from, from.clone().add(dir.multiplyScalar(40 + Math.random() * 90)), .25, 4);
+        setRibbon(f.glow, pf, 14, .9); setRibbon(f.core, pf, 1.8, .9); f.life = .05;
+      }
+    }
+    for (const m of Object.values(L)) m.material.uniforms.uI.value = I;
+    under.material.uniforms.uI.value = I * .18;
+    for (const f of forks) { f.life -= dt; const fi = f.life > 0 ? I : 0; f.glow.material.uniforms.uI.value = fi; f.core.material.uniforms.uI.value = fi; }
+
+    const flash = Math.max(0, 1 - age / .12), hot = Math.max(0, 1 - age / .45);
+    flashWhite.position.set(target.x, target.y, 1); flashWhite.scale.setScalar(30 + 45 * flash); flashWhite.material.opacity = flash;
+    flashHot.position.set(target.x, target.y, 1); flashHot.scale.setScalar(70 + 30 * (1 - hot)); flashHot.material.opacity = hot * .8;
+    muzzle.position.set(nose.x, nose.y, 1); muzzle.scale.setScalar(70); muzzle.material.opacity = I * .7;
+    muzzleCore.position.set(nose.x, nose.y, 1); muzzleCore.scale.setScalar(24); muzzleCore.material.opacity = I;
+    for (let i = scorches.length - 1; i >= 0; i--) {
+      const s = scorches[i]; s.userData.t += dt; s.material.opacity = Math.max(0, .45 - s.userData.t * .12);
+      if (s.material.opacity === 0) { fx.remove(s); s.material.dispose(); scorches.splice(i, 1); }
+    }
+
+    const pos = sGeo.attributes.position.array, col = sGeo.attributes.color.array;
+    for (let i = 0; i < NS; i++) {
+      const k = i * 6;
+      if (sp.life[i] <= 0) { pos[k + 1] = pos[k + 4] = headPos.array[i * 3 + 1] = 9999; continue; }
+      sp.life[i] -= dt; sp.v[i].y -= 900 * dt; sp.v[i].multiplyScalar(1 - 1.5 * dt); sp.p[i].addScaledVector(sp.v[i], dt);
+      const t = Math.max(0, sp.life[i] / sp.max[i]), cc = cool(t);
+      pos[k] = sp.p[i].x; pos[k + 1] = sp.p[i].y; pos[k + 3] = sp.p[i].x - sp.v[i].x * .03; pos[k + 4] = sp.p[i].y - sp.v[i].y * .03;
+      const q = i * 8;
+      for (let j = 0; j < 3; j++) { col[q + j] = col[q + 4 + j] = headCol.array[i * 4 + j] = cc[j]; }
+      col[q + 3] = headCol.array[i * 4 + 3] = t; col[q + 7] = t * .2;
+      headPos.array[i * 3] = sp.p[i].x; headPos.array[i * 3 + 1] = sp.p[i].y;
+    }
+    sGeo.attributes.position.needsUpdate = sGeo.attributes.color.needsUpdate = true; headPos.needsUpdate = headCol.needsUpdate = true;
+
+    renderer.clear();
+    renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.render(scene, cam);
+    renderer.toneMapping = THREE.NoToneMapping; renderer.render(fx, fxCam);  // laser colours stay as designed
+    requestAnimationFrame(frame);
+  }
+  addEventListener('resize', () => {
+    renderer.setSize(innerWidth, innerHeight); cam.aspect = innerWidth / innerHeight; cam.updateProjectionMatrix();
+    fxCam.right = innerWidth; fxCam.bottom = -innerHeight; fxCam.updateProjectionMatrix();
+  });
+  render();
+  requestAnimationFrame(frame);
+</script>
+</body>
+</html>
